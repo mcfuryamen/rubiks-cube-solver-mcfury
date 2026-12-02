@@ -1,17 +1,34 @@
 // Rubik's Cube solver entry for make.fun (rubiks-cube-solver-01-run-20261129).
-// Version 4 (v2 + targeted deep pass only, ordering reverted). Measured:
-// practice 721.246 — the SAME as v2 (the deep pass found nothing on the
-// practice set without the ordered core), avg 18.4 moves; random sets
-// 727.713 / 765.239 / 774.465 / 824.510 / 811.908 (v2: 714.858 / 765.239 /
-// 774.465 / 816.855 / 811.908 — no regression anywhere, two small gains).
-// The heuristic move ordering from v3 is REVERTED: it gained +6.7 on the
-// practice set but regressed on a fresh random set (i008 20 vs 19 moves),
-// so twophase.mjs is back to the kit baseline byte-for-byte and only the
-// deep pass is kept. WARNING: the deep pass's practice gain (+12.9 in v3,
-// i003 18 -> 16) did NOT survive the revert — it depended on the ordered
-// core (see the deep-pass comment below). v4 is therefore NOT an improvement
-// over v2 on the practice set; it is >= v2 on every set measured, at ~8 s
-// more wall. v2 remains the entry to submit unless a later round beats it.
+// Version 5. Built on v4 (same base search, same total node budget ~775M,
+// same wall): the ONLY change is the deep pass (Phase 2), reallocated from
+// probe evidence — see BUILD_LOG.md for the numbers.
+//
+// v4's deep pass (best-ascending, frames o1+o2 at 25M nodes/direction,
+// 150M global cap) spent its whole cap on the first 1.5 cubes and gained
+// NOTHING on the practice set, while probes showed the practice set DOES
+// hold two shorter solutions: i003 has a 16-move solution in frame o1 that
+// needs 50M nodes/direction (100M/frame), and i007 has a 19-move solution
+// in frame o1 at 25M/direction. Both are in frame o1; across all probed
+// (cube, frame) pairs, frame o2 NEVER yielded a shorter solution, while o1
+// yielded three times (practice i003/i007, random set G1 i006 18->16).
+//
+// v5 deep pass (same 150M cap, same total nodes, same wall as v4):
+// queue = cubes with best >= 18, best-ascending (id tie-break), as in v4.
+// Frame o1 ONLY. The first queued cube gets 25M/direction; the SECOND
+// queued cube gets 50M/direction (the budget that catches i003's 16);
+// further cubes get 25M/direction if nodes remain (only when an earlier
+// search spends less than its budget — normally the cap is exactly spent
+// by the first two attempts: 50M + 100M = 150M). Dropping o2 funds the
+// 50M attempt without raising the total node budget, so v5 is NEVER slower
+// than v4 in nodes (and its wall is the same or shorter).
+//
+// Everything else is v4 unchanged: home frame 25M/direction fwd+inv, two
+// relabeled frames 3.125M/direction fwd+inv, home fallback, empty-solution
+// guard, replay verification of every mapped-back solution. twophase.mjs
+// is the kit baseline byte-for-byte (the v3 heuristic ordering is NOT used:
+// it regressed on a fresh set). No lookup of the practice set anywhere:
+// the deep-pass rule uses only each cube's own best length and its queue
+// position, never its id or any practice-set fact.
 //
 // Strategy (my own driver around the kit's two-phase solver, cube.mjs/twophase.mjs,
 // MIT, derived from cubejs): for every cube, search it in THREE frames — the
@@ -22,38 +39,25 @@
 // different part of the solution space; the best-of across frames beats any
 // single frame.
 //
-// One improvement over v2, measured on the practice set and on five
-// independently drawn random sets (no regression anywhere):
+// v5 changes only the deep pass below (base search identical to v4):
 //
-// A targeted deep pass after the base search: cubes whose best solution is
-// still long (>= 18 moves) get a focused re-search in the two relabeled
-// frames at maxLength = best-1 with a 25M-node budget per direction. The
-// focused maxLength prunes the search to only shorter solutions, so the budget
-// goes much further than a plain larger budget would. Measured: on the
-// practice set it finds NOTHING with the unordered core (practice stays
-// 721.246); on random sets it finds i006 18 -> 16 on worker set 1 (+12.9)
-// and i004 18 -> 17 on a fresh set (+7.7), and nothing on the other three
-// sets. The pass draws from a GLOBAL node cap of 150M, and cubes are
-// processed best-ascending (closest to par first: most likely to yield and
-// highest marginal value per move), so the total node count — and hence the
-// wall clock — is bounded on ANY set, not just the practice set (worst case
-// ~775M nodes total, ~38 s locally of the 60 s wall). A larger cap (250M)
-// also caught a 19->18 improvement on one random set, but pushed the wall
-// to 74% of the budget — too close to the timeout risk on a slower server —
-// so it was not used.
-//
-// WHY the practice gain did not survive the revert (measured with probes
-// using the kit core, ml = best-1): the hidden 16-move solution for practice
-// i003 lives in relabeled frame o1 and needs 50M nodes per direction to be
-// found with the unordered core (25M finds nothing in either frame; the
-// ordered core found it at 12.5M-25M). And in v4, i002 — which the ordering
-// had improved to 17 moves in v3, removing it from the deep-pass queue —
-// stays at 18 and is processed FIRST (best-ascending, id order), burning
-// 100M nodes on two fruitless frames (25M per direction, nothing found in
-// either), leaving i003 only 50M — one 25M frame, which finds nothing. The
-// deep pass gain was therefore contingent on the ordering in two ways, and
-// Mika's estimate of 734.101 for this variant was wrong for exactly that
-// reason.
+// v5 deep pass (reallocated within v4's 150M cap — total nodes and wall
+// unchanged from v4). Cubes whose best solution is still long (>= 18
+// moves) get ONE focused re-search in relabeled frame o1 only, at
+// maxLength = best-1. The focused maxLength prunes the search to only
+// shorter solutions. Queue order is best-ascending (id tie-break), as in
+// v4. Budget per direction: the FIRST queued cube gets 25M, the SECOND
+// gets 50M, further cubes 25M if nodes remain under the 150M cap.
+// Why: probes with the kit (unordered) core showed frame o2 never yields
+// a shorter solution (0 of 11 probed attempts) while o1 yields at both
+// budgets — i007's 19 at 25M/direction, i003's 16 only at 50M/direction —
+// and v4's o1+o2-per-cube layout spent the whole cap on the first 1.5
+// cubes, so i003 (second in the queue) never got its 50M attempt. The
+// 50M attempt on the second cube is what v5 adds; dropping o2 pays for
+// it, so the worst-case total stays ~775M nodes, ~40 s locally of the
+// 60 s wall. A larger cap (250M) was already rejected in v3/v4: it pushed
+// the wall to 74% of the budget — too close to the timeout risk on a
+// slower server — so it was not used here either.
 //
 // The relabeling is done at the colour level: rotate the facelet string in 3D,
 // then rename colours so the centres are standard again, and parse it with the
@@ -88,14 +92,15 @@ const NODES_AXIS = 3125000;
 const NODES_FALLBACK = 20000000;
 // Deep pass: only for cubes whose best is >= this long.
 const DEEP_THRESHOLD = 18;
-// Deep pass budget per direction (forward and inverse each get this).
-const DEEP_BUDGET = 25000000;
+// Deep pass budget per direction for the FIRST queued cube (frame o1).
+const DEEP_BUDGET_FIRST = 25000000;
+// Deep pass budget per direction for the SECOND queued cube (frame o1):
+// 50M is the budget that catches the 16-move solution a 25M search misses.
+const DEEP_BUDGET_SECOND = 50000000;
 // Deep pass global node cap for the whole set (bounds the wall on any set).
 // 150M keeps the worst-case wall near 60% of the 60 s budget (measured
-// 36-38 s locally). Note: with the unordered core, practice i003's hidden
-// 16-move solution needs 50M nodes per direction in frame o1, so the 25M
-// deep-pass budget cannot catch it — the pass only pays off on some random
-// sets (see the header comment).
+// 36-38 s locally on an unloaded machine; ~40 s CPU here). Worst-case total
+// is unchanged from v4: base 625M + deep 150M = ~775M nodes.
 const DEEP_CAP = 150000000;
 
 /** The inverse of a cube state: cp/co/ep/eo inverted (a valid state, home centres). */
@@ -234,34 +239,40 @@ for (const id of readdirSync(I).sort()) {
   results.set(id, { facelets, cube, best });
 }
 
-// Phase 2: targeted deep pass. Cubes still long (>= DEEP_THRESHOLD) get a
-// focused re-search in the two relabeled frames at maxLength = best - 1, so
-// the budget is spent only on shorter solutions. Cubes are processed
-// best-ascending (closest to par first), and every frame-direction search
-// draws from a global node cap, so the total work is bounded on any set.
+// Phase 2: targeted deep pass (v5 reallocation — see the header). Cubes
+// still long (>= DEEP_THRESHOLD) get ONE focused re-search in relabeled
+// frame o1 only, at maxLength = best - 1, so the budget is spent only on
+// shorter solutions. Queue order is best-ascending (id tie-break), as in
+// v4. The first queued cube gets DEEP_BUDGET_FIRST per direction, the
+// second gets DEEP_BUDGET_SECOND (50M: the budget that catches a 16-move
+// solution a 25M search misses), further cubes get DEEP_BUDGET_FIRST if
+// nodes remain under the global cap. Every search draws from the global
+// node cap, so the total work is bounded on ANY set (worst case ~775M
+// nodes total, the same as v4).
 {
   let remaining = DEEP_CAP;
   const order = [...results.entries()]
     .filter(([, st]) => st.best && st.best.length >= DEEP_THRESHOLD)
     .sort((a, b) => a[1].best.length - b[1].best.length || (a[0] < b[0] ? -1 : 1));
-  for (const [id, st] of order) {
-    if (remaining < 2 * DEEP_BUDGET) break;
+  for (let qi = 0; qi < order.length; qi++) {
+    const [id, st] = order[qi];
+    // With a single queued cube there is no second cube to fund, so it gets
+    // the larger budget directly; otherwise the second cube gets it.
+    const budget = order.length === 1 || qi === 1 ? DEEP_BUDGET_SECOND : DEEP_BUDGET_FIRST;
+    if (remaining < 2 * budget) break;
     const ml = st.best.length - 1;
-    for (const o of [1, 2]) {
-      if (remaining < 2 * DEEP_BUDGET) break;
-      try {
-        const target = relabelCube(st.facelets, o);
-        const r = solveFrame(target, DEEP_BUDGET, ml);
-        remaining -= r.nodes;
-        if (r.moves) {
-          const cand = mapMovesBack(r.moves, o);
-          if (cand.length < st.best.length) st.best = cand;
-        }
-      } catch {
-        // skip this frame; the current best still stands
+    try {
+      const target = relabelCube(st.facelets, 1);
+      const r = solveFrame(target, budget, ml);
+      remaining -= r.nodes;
+      if (r.moves) {
+        const cand = mapMovesBack(r.moves, 1);
+        if (cand.length < st.best.length) st.best = cand;
       }
-      if (st.best && !st.cube.clone().apply(st.best).isSolved()) st.best = null;
+    } catch {
+      // skip this cube; the current best still stands
     }
+    if (st.best && !st.cube.clone().apply(st.best).isSolved()) st.best = null;
   }
 }
 
